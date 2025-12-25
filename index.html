@@ -1,0 +1,955 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  LineChart, Line, BarChart, Bar, AreaChart, Area, 
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend, 
+  ResponsiveContainer, ComposedChart, ScatterChart, 
+  Scatter, RadarChart, PolarGrid, PolarAngleAxis, 
+  PolarRadiusAxis, Radar 
+} from 'recharts';
+import { 
+  TrendingUp, TrendingDown, Activity, BarChart3, 
+  Search, Star, Download, Zap, Brain, Target, 
+  Flame, RefreshCw, DollarSign, Layers, Bell, 
+  Bookmark, Play, Pause, Bitcoin, AlertCircle, 
+  Filter, Globe, Coins, PieChart as PieChartIcon,
+  ArrowUpRight, ArrowDownRight, Shield, AlertTriangle,
+  Crown, Trophy, TrendingUpDown, ChevronUp, ChevronDown,
+  LineChart as LineChartIcon
+} from 'lucide-react';
+
+const UltimateCryptoAnalyzer = () => {
+  // State Management
+  const [cryptoData, setCryptoData] = useState([]);
+  const [selectedCoin, setSelectedCoin] = useState(null);
+  const [coinDetails, setCoinDetails] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [sortBy, setSortBy] = useState('market_cap');
+  const [signals, setSignals] = useState([]);
+  const [watchlist, setWatchlist] = useState([]);
+  const [liveMode, setLiveMode] = useState(true);
+  const [timeframe, setTimeframe] = useState('1d');
+  const [indicators, setIndicators] = useState({
+    rsi: true,
+    macd: true,
+    bollinger: true,
+    volume: true
+  });
+
+  // API Configuration
+  const APIs = {
+    coinGecko: 'https://api.coingecko.com/api/v3',
+    alternative: 'https://api.alternative.me/v2',
+    binance: 'https://api.binance.com/api/v3',
+    cryptoCompare: 'https://min-api.cryptocompare.com/data'
+  };
+
+  // Fetch Real-time Data from Multiple Sources
+  const fetchCryptoData = async () => {
+    try {
+      setLoading(true);
+      
+      // Fetch from CoinGecko with multiple timeframes
+      const [marketResponse, fearGreedResponse] = await Promise.all([
+        fetch(`${APIs.coinGecko}/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&page=1&sparkline=true&price_change_percentage=1h,24h,7d,30d`),
+        fetch(`${APIs.alternative}/fng/`)
+      ]);
+
+      const marketData = await marketResponse.json();
+      const fearGreedData = await fearGreedResponse.json();
+
+      // Calculate technical indicators for each coin
+      const enhancedData = await Promise.all(
+        marketData.slice(0, 50).map(async (coin) => {
+          // Fetch detailed historical data for technical analysis
+          const historicalResponse = await fetch(
+            `${APIs.coinGecko}/coins/${coin.id}/market_chart?vs_currency=usd&days=30&interval=daily`
+          );
+          const historicalData = await historicalResponse.json();
+          const prices = historicalData.prices.map(p => p[1]);
+
+          // Calculate technical indicators
+          const technicals = calculateTechnicalIndicators(prices);
+          const signal = generateTradingSignal(technicals, coin);
+          
+          return {
+            id: coin.id,
+            symbol: coin.symbol.toUpperCase(),
+            name: coin.name,
+            image: coin.image,
+            current_price: coin.current_price,
+            market_cap: coin.market_cap,
+            market_cap_rank: coin.market_cap_rank,
+            total_volume: coin.total_volume,
+            price_change_percentage_1h: coin.price_change_percentage_1h_in_currency || 0,
+            price_change_percentage_24h: coin.price_change_percentage_24h_in_currency || 0,
+            price_change_percentage_7d: coin.price_change_percentage_7d_in_currency || 0,
+            price_change_percentage_30d: coin.price_change_percentage_30d_in_currency || 0,
+            high_24h: coin.high_24h,
+            low_24h: coin.low_24h,
+            ath: coin.ath,
+            atl: coin.atl,
+            sparkline_in_7d: coin.sparkline_in_7d?.price || [],
+            technical_indicators: technicals,
+            trading_signal: signal,
+            volatility: calculateVolatility(prices),
+            volume_trend: analyzeVolumeTrend(coin.total_volume, coin.market_cap),
+            last_updated: new Date().toISOString()
+          };
+        })
+      );
+
+      setCryptoData(enhancedData);
+      generateTradingSignals(enhancedData);
+      setLoading(false);
+      
+    } catch (error) {
+      console.error('Error fetching crypto data:', error);
+      setLoading(false);
+    }
+  };
+
+  // Advanced Technical Analysis Functions
+  const calculateTechnicalIndicators = (prices) => {
+    if (prices.length < 20) return null;
+
+    // 1. RSI (Relative Strength Index)
+    const calculateRSI = (period = 14) => {
+      let gains = 0;
+      let losses = 0;
+      
+      for (let i = 1; i <= period; i++) {
+        const change = prices[prices.length - i] - prices[prices.length - i - 1];
+        if (change > 0) gains += change;
+        else losses += Math.abs(change);
+      }
+      
+      const avgGain = gains / period;
+      const avgLoss = losses / period || 1;
+      const rs = avgGain / avgLoss;
+      return 100 - (100 / (1 + rs));
+    };
+
+    // 2. MACD (Moving Average Convergence Divergence)
+    const calculateMACD = () => {
+      const calculateEMA = (data, period) => {
+        const multiplier = 2 / (period + 1);
+        let ema = data[0];
+        
+        for (let i = 1; i < data.length; i++) {
+          ema = (data[i] - ema) * multiplier + ema;
+        }
+        return ema;
+      };
+
+      const ema12 = calculateEMA(prices.slice(-26), 12);
+      const ema26 = calculateEMA(prices.slice(-26), 26);
+      const macdLine = ema12 - ema26;
+      const signalLine = calculateEMA([macdLine], 9);
+      const histogram = macdLine - signalLine;
+
+      return { macdLine, signalLine, histogram };
+    };
+
+    // 3. Bollinger Bands
+    const calculateBollingerBands = (period = 20, stdDev = 2) => {
+      const recentPrices = prices.slice(-period);
+      const sma = recentPrices.reduce((a, b) => a + b, 0) / period;
+      const variance = recentPrices.reduce((a, b) => a + Math.pow(b - sma, 2), 0) / period;
+      const standardDeviation = Math.sqrt(variance);
+      
+      return {
+        upper: sma + (stdDev * standardDeviation),
+        middle: sma,
+        lower: sma - (stdDev * standardDeviation),
+        bandwidth: ((2 * stdDev * standardDeviation) / sma) * 100
+      };
+    };
+
+    // 4. Moving Averages
+    const sma20 = prices.slice(-20).reduce((a, b) => a + b, 0) / 20;
+    const sma50 = prices.slice(-50).reduce((a, b) => a + b, 0) / Math.min(50, prices.length);
+    const sma200 = prices.slice(-200).reduce((a, b) => a + b, 0) / Math.min(200, prices.length);
+
+    // 5. Support & Resistance Levels
+    const findSupportResistance = () => {
+      const sortedPrices = [...prices].sort((a, b) => a - b);
+      const support = sortedPrices[Math.floor(sortedPrices.length * 0.1)];
+      const resistance = sortedPrices[Math.floor(sortedPrices.length * 0.9)];
+      
+      return { support, resistance };
+    };
+
+    return {
+      rsi: calculateRSI(),
+      macd: calculateMACD(),
+      bollingerBands: calculateBollingerBands(),
+      movingAverages: { sma20, sma50, sma200 },
+      supportResistance: findSupportResistance(),
+      currentPrice: prices[prices.length - 1],
+      priceAction: analyzePriceAction(prices)
+    };
+  };
+
+  // Price Action Analysis
+  const analyzePriceAction = (prices) => {
+    const recentPrices = prices.slice(-10);
+    const trend = recentPrices[recentPrices.length - 1] - recentPrices[0];
+    const volatility = Math.max(...recentPrices) - Math.min(...recentPrices);
+    
+    let pattern = 'neutral';
+    if (recentPrices.every((p, i, arr) => i === 0 || p > arr[i - 1])) pattern = 'uptrend';
+    if (recentPrices.every((p, i, arr) => i === 0 || p < arr[i - 1])) pattern = 'downtrend';
+    if (recentPrices[0] < recentPrices[4] && recentPrices[4] > recentPrices[9]) pattern = 'double_top';
+    if (recentPrices[0] > recentPrices[4] && recentPrices[4] < recentPrices[9]) pattern = 'double_bottom';
+
+    return {
+      trend: trend > 0 ? 'bullish' : trend < 0 ? 'bearish' : 'neutral',
+      strength: Math.abs(trend / volatility),
+      volatility,
+      pattern,
+      momentum: trend / recentPrices[0] * 100
+    };
+  };
+
+  // Volatility Calculation
+  const calculateVolatility = (prices) => {
+    if (prices.length < 2) return 0;
+    
+    const returns = [];
+    for (let i = 1; i < prices.length; i++) {
+      returns.push((prices[i] - prices[i - 1]) / prices[i - 1]);
+    }
+    
+    const mean = returns.reduce((a, b) => a + b, 0) / returns.length;
+    const variance = returns.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / returns.length;
+    const annualizedVolatility = Math.sqrt(variance * 365) * 100;
+    
+    return {
+      daily: Math.sqrt(variance) * 100,
+      annualized: annualizedVolatility,
+      riskLevel: annualizedVolatility > 100 ? 'Very High' : 
+                 annualizedVolatility > 70 ? 'High' : 
+                 annualizedVolatility > 40 ? 'Medium' : 'Low'
+    };
+  };
+
+  // Volume Analysis
+  const analyzeVolumeTrend = (volume, marketCap) => {
+    const volumeToMarketCap = (volume / marketCap) * 100;
+    
+    return {
+      ratio: volumeToMarketCap,
+      trend: volumeToMarketCap > 10 ? 'Very High' : 
+             volumeToMarketCap > 5 ? 'High' : 
+             volumeToMarketCap > 2 ? 'Normal' : 'Low',
+      signal: volumeToMarketCap > 10 ? 'Strong Buying/Selling' : 
+              volumeToMarketCap > 5 ? 'Active Trading' : 'Low Activity'
+    };
+  };
+
+  // Generate Real Trading Signals
+  const generateTradingSignal = (technicals, coin) => {
+    if (!technicals) return { action: 'NEUTRAL', confidence: 0, reason: 'Insufficient data' };
+
+    const { rsi, macd, bollingerBands, movingAverages, supportResistance, priceAction } = technicals;
+    const currentPrice = coin.current_price;
+    
+    let score = 0;
+    let reasons = [];
+    let confidenceFactors = [];
+
+    // 1. RSI Analysis (30 points)
+    if (rsi < 30) {
+      score += 30; // Strong buy signal (oversold)
+      reasons.push('RSI indicates oversold conditions');
+      confidenceFactors.push(0.9);
+    } else if (rsi < 45) {
+      score += 20; // Buy signal
+      reasons.push('RSI suggests buying opportunity');
+      confidenceFactors.push(0.7);
+    } else if (rsi > 70) {
+      score -= 30; // Strong sell signal (overbought)
+      reasons.push('RSI indicates overbought conditions');
+      confidenceFactors.push(0.9);
+    } else if (rsi > 55) {
+      score -= 20; // Sell signal
+      reasons.push('RSI suggests selling pressure');
+      confidenceFactors.push(0.7);
+    }
+
+    // 2. MACD Analysis (25 points)
+    if (macd.histogram > 0 && macd.macdLine > macd.signalLine) {
+      score += 25; // Bullish crossover
+      reasons.push('MACD shows bullish crossover');
+      confidenceFactors.push(0.8);
+    } else if (macd.histogram < 0 && macd.macdLine < macd.signalLine) {
+      score -= 25; // Bearish crossover
+      reasons.push('MACD shows bearish crossover');
+      confidenceFactors.push(0.8);
+    }
+
+    // 3. Bollinger Bands Analysis (20 points)
+    if (currentPrice < bollingerBands.lower * 1.02) {
+      score += 20; // Price near lower band (buy signal)
+      reasons.push('Price at lower Bollinger Band');
+      confidenceFactors.push(0.85);
+    } else if (currentPrice > bollingerBands.upper * 0.98) {
+      score -= 20; // Price near upper band (sell signal)
+      reasons.push('Price at upper Bollinger Band');
+      confidenceFactors.push(0.85);
+    }
+
+    // 4. Moving Averages (15 points)
+    if (currentPrice > movingAverages.sma20 && movingAverages.sma20 > movingAverages.sma50) {
+      score += 15; // Golden cross
+      reasons.push('Golden cross detected on moving averages');
+      confidenceFactors.push(0.75);
+    } else if (currentPrice < movingAverages.sma20 && movingAverages.sma20 < movingAverages.sma50) {
+      score -= 15; // Death cross
+      reasons.push('Death cross detected on moving averages');
+      confidenceFactors.push(0.75);
+    }
+
+    // 5. Support/Resistance (10 points)
+    if (currentPrice < supportResistance.support * 1.05) {
+      score += 10; // Near support
+      reasons.push('Price near support level');
+      confidenceFactors.push(0.7);
+    } else if (currentPrice > supportResistance.resistance * 0.95) {
+      score -= 10; // Near resistance
+      reasons.push('Price near resistance level');
+      confidenceFactors.push(0.7);
+    }
+
+    // Calculate final confidence
+    const avgConfidence = confidenceFactors.length > 0 
+      ? confidenceFactors.reduce((a, b) => a + b, 0) / confidenceFactors.length 
+      : 0.5;
+
+    // Determine action
+    let action, confidence, riskLevel;
+    
+    if (score >= 50) {
+      action = 'STRONG_BUY';
+      confidence = Math.min(95, avgConfidence * 100 + 10);
+      riskLevel = 'LOW';
+    } else if (score >= 25) {
+      action = 'BUY';
+      confidence = avgConfidence * 100;
+      riskLevel = 'MEDIUM';
+    } else if (score <= -50) {
+      action = 'STRONG_SELL';
+      confidence = Math.min(95, avgConfidence * 100 + 10);
+      riskLevel = 'LOW';
+    } else if (score <= -25) {
+      action = 'SELL';
+      confidence = avgConfidence * 100;
+      riskLevel = 'MEDIUM';
+    } else {
+      action = 'HOLD';
+      confidence = 50;
+      riskLevel = 'HIGH';
+    }
+
+    // Entry and Exit points
+    const entryPrice = action.includes('BUY') 
+      ? currentPrice * 0.98  // 2% below current for buys
+      : currentPrice * 1.02; // 2% above current for sells
+
+    const stopLoss = action.includes('BUY')
+      ? entryPrice * 0.95    // 5% stop loss for buys
+      : entryPrice * 1.05;   // 5% stop loss for sells
+
+    const takeProfit = action.includes('BUY')
+      ? entryPrice * 1.10    // 10% take profit for buys
+      : entryPrice * 0.90;   // 10% take profit for sells
+
+    return {
+      action,
+      score,
+      confidence: Math.round(confidence),
+      reasons: reasons.slice(0, 3),
+      riskLevel,
+      entryPrice: parseFloat(entryPrice.toFixed(2)),
+      stopLoss: parseFloat(stopLoss.toFixed(2)),
+      takeProfit: parseFloat(takeProfit.toFixed(2)),
+      timeframe: '1-2 weeks',
+      signalStrength: Math.abs(score) > 40 ? 'STRONG' : Math.abs(score) > 20 ? 'MODERATE' : 'WEAK',
+      timestamp: new Date().toISOString()
+    };
+  };
+
+  // Generate All Trading Signals
+  const generateTradingSignals = (data) => {
+    const signals = data.map(coin => {
+      const signal = generateTradingSignal(coin.technical_indicators, coin);
+      return {
+        ...coin,
+        signal
+      };
+    });
+
+    // Sort by signal strength
+    const sortedSignals = signals.sort((a, b) => {
+      const scoreA = Math.abs(a.signal.score);
+      const scoreB = Math.abs(b.signal.score);
+      return scoreB - scoreA;
+    });
+
+    setSignals(sortedSignals);
+  };
+
+  // Format Numbers
+  const formatNumber = (num) => {
+    if (num >= 1e12) return `$${(num / 1e12).toFixed(2)}T`;
+    if (num >= 1e9) return `$${(num / 1e9).toFixed(2)}B`;
+    if (num >= 1e6) return `$${(num / 1e6).toFixed(2)}M`;
+    if (num >= 1e3) return `$${(num / 1e3).toFixed(2)}K`;
+    return `$${num.toFixed(2)}`;
+  };
+
+  // Get Signal Color
+  const getSignalColor = (action) => {
+    switch(action) {
+      case 'STRONG_BUY': return 'from-emerald-600 to-green-500';
+      case 'BUY': return 'from-green-600 to-lime-500';
+      case 'STRONG_SELL': return 'from-rose-600 to-red-500';
+      case 'SELL': return 'from-red-600 to-orange-500';
+      default: return 'from-slate-600 to-gray-500';
+    }
+  };
+
+  // Get Signal Icon
+  const getSignalIcon = (action) => {
+    switch(action) {
+      case 'STRONG_BUY': return <ArrowUpRight className="w-6 h-6" />;
+      case 'BUY': return <TrendingUp className="w-5 h-5" />;
+      case 'STRONG_SELL': return <ArrowDownRight className="w-6 h-6" />;
+      case 'SELL': return <TrendingDown className="w-5 h-5" />;
+      default: return <TrendingUpDown className="w-5 h-5" />;
+    }
+  };
+
+  // Initial Data Fetch
+  useEffect(() => {
+    fetchCryptoData();
+    
+    // Auto-refresh every 5 minutes if live mode
+    const interval = setInterval(() => {
+      if (liveMode) {
+        fetchCryptoData();
+      }
+    }, 300000);
+
+    return () => clearInterval(interval);
+  }, [liveMode]);
+
+  // Filtered Data
+  const filteredData = useMemo(() => {
+    return cryptoData
+      .filter(coin => 
+        coin.symbol.toLowerCase().includes(searchTerm.toLowerCase()) || 
+        coin.name.toLowerCase().includes(searchTerm.toLowerCase())
+      )
+      .sort((a, b) => {
+        switch(sortBy) {
+          case 'signal': return (b.signal?.score || 0) - (a.signal?.score || 0);
+          case 'market_cap': return b.market_cap - a.market_cap;
+          case 'volume': return b.total_volume - a.total_volume;
+          case 'change': return b.price_change_percentage_24h - a.price_change_percentage_24h;
+          default: return b.market_cap_rank - a.market_cap_rank;
+        }
+      });
+  }, [cryptoData, searchTerm, sortBy]);
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-blue-950 to-purple-950 text-white p-4">
+      <div className="max-w-[1920px] mx-auto">
+        
+        {/* Header */}
+        <div className="mb-8">
+          <div className="flex items-center justify-between mb-6">
+            <div className="flex items-center gap-4">
+              <div className="relative">
+                <Bitcoin className="w-12 h-12 text-orange-500" />
+                <Crown className="absolute -top-2 -right-2 w-6 h-6 text-yellow-400" />
+              </div>
+              <div>
+                <h1 className="text-4xl font-bold bg-gradient-to-r from-orange-400 via-yellow-400 to-amber-400 bg-clip-text text-transparent">
+                  Pro Crypto Analyzer
+                </h1>
+                <p className="text-slate-400">Real-time Trading Signals • Advanced Technical Analysis • Risk Management</p>
+              </div>
+            </div>
+            
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setLiveMode(!liveMode)}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold ${
+                  liveMode 
+                    ? 'bg-gradient-to-r from-green-600 to-emerald-600' 
+                    : 'bg-slate-800'
+                }`}
+              >
+                {liveMode ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+                {liveMode ? 'LIVE' : 'PAUSED'}
+              </button>
+              
+              <button
+                onClick={fetchCryptoData}
+                disabled={loading}
+                className="px-4 py-2 bg-gradient-to-r from-blue-600 to-purple-600 rounded-lg font-semibold hover:opacity-90 disabled:opacity-50"
+              >
+                {loading ? 'Loading...' : 'Refresh Data'}
+              </button>
+            </div>
+          </div>
+
+          {/* Stats Overview */}
+          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4">
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl p-4 border border-slate-800">
+              <div className="text-slate-400 text-sm">Total Coins</div>
+              <div className="text-2xl font-bold">{cryptoData.length}</div>
+            </div>
+            
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl p-4 border border-slate-800">
+              <div className="text-slate-400 text-sm">Buy Signals</div>
+              <div className="text-2xl font-bold text-green-400">
+                {signals.filter(s => s.signal?.action.includes('BUY')).length}
+              </div>
+            </div>
+            
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl p-4 border border-slate-800">
+              <div className="text-slate-400 text-sm">Sell Signals</div>
+              <div className="text-2xl font-bold text-red-400">
+                {signals.filter(s => s.signal?.action.includes('SELL')).length}
+              </div>
+            </div>
+            
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl p-4 border border-slate-800">
+              <div className="text-slate-400 text-sm">Avg Confidence</div>
+              <div className="text-2xl font-bold">
+                {signals.length > 0 
+                  ? Math.round(signals.reduce((acc, s) => acc + (s.signal?.confidence || 0), 0) / signals.length)
+                  : 0}%
+              </div>
+            </div>
+            
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl p-4 border border-slate-800">
+              <div className="text-slate-400 text-sm">High Risk</div>
+              <div className="text-2xl font-bold text-orange-400">
+                {signals.filter(s => s.signal?.riskLevel === 'HIGH').length}
+              </div>
+            </div>
+            
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl p-4 border border-slate-800">
+              <div className="text-slate-400 text-sm">Last Update</div>
+              <div className="text-lg font-bold">
+                {new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Main Content */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          
+          {/* Left Column - Signals List */}
+          <div className="lg:col-span-2">
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl border border-slate-800 p-6">
+              <div className="flex items-center justify-between mb-6">
+                <h2 className="text-2xl font-bold flex items-center gap-2">
+                  <Brain className="text-purple-400" />
+                  Trading Signals
+                </h2>
+                
+                <div className="flex gap-3">
+                  <select 
+                    className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                  >
+                    <option value="signal">Signal Strength</option>
+                    <option value="market_cap">Market Cap</option>
+                    <option value="volume">Volume</option>
+                    <option value="change">24h Change</option>
+                  </select>
+                  
+                  <div className="relative">
+                    <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-500 w-4 h-4" />
+                    <input
+                      type="text"
+                      placeholder="Search coins..."
+                      className="bg-slate-800 border border-slate-700 rounded-lg pl-10 pr-3 py-2"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Signals Table */}
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="border-b border-slate-800">
+                      <th className="text-left p-3">Coin</th>
+                      <th className="text-left p-3">Price</th>
+                      <th className="text-left p-3">Signal</th>
+                      <th className="text-left p-3">Confidence</th>
+                      <th className="text-left p-3">Risk</th>
+                      <th className="text-left p-3">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {loading ? (
+                      <tr>
+                        <td colSpan="6" className="p-8 text-center">
+                          <div className="flex justify-center">
+                            <RefreshCw className="animate-spin w-8 h-8 text-blue-500" />
+                          </div>
+                        </td>
+                      </tr>
+                    ) : filteredData.slice(0, 15).map((coin) => (
+                      <tr 
+                        key={coin.id} 
+                        className="border-b border-slate-800 hover:bg-slate-800/30 cursor-pointer"
+                        onClick={() => setSelectedCoin(coin)}
+                      >
+                        <td className="p-3">
+                          <div className="flex items-center gap-3">
+                            <img src={coin.image} alt={coin.symbol} className="w-8 h-8 rounded-full" />
+                            <div>
+                              <div className="font-semibold">{coin.symbol}</div>
+                              <div className="text-sm text-slate-400">{coin.name}</div>
+                            </div>
+                          </div>
+                        </td>
+                        
+                        <td className="p-3">
+                          <div className="font-semibold">{formatNumber(coin.current_price)}</div>
+                          <div className={`text-sm ${
+                            coin.price_change_percentage_24h >= 0 ? 'text-green-400' : 'text-red-400'
+                          }`}>
+                            {coin.price_change_percentage_24h >= 0 ? '+' : ''}
+                            {coin.price_change_percentage_24h.toFixed(2)}%
+                          </div>
+                        </td>
+                        
+                        <td className="p-3">
+                          <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gradient-to-r ${
+                            getSignalColor(coin.signal?.action || 'HOLD')
+                          }`}>
+                            {getSignalIcon(coin.signal?.action || 'HOLD')}
+                            <span className="font-semibold">
+                              {coin.signal?.action?.replace('_', ' ') || 'HOLD'}
+                            </span>
+                          </div>
+                        </td>
+                        
+                        <td className="p-3">
+                          <div className="flex items-center gap-2">
+                            <div className="w-16 bg-slate-800 rounded-full h-2 overflow-hidden">
+                              <div 
+                                className="h-full bg-gradient-to-r from-blue-500 to-purple-500 rounded-full"
+                                style={{ width: `${coin.signal?.confidence || 0}%` }}
+                              />
+                            </div>
+                            <span className="font-semibold">{coin.signal?.confidence || 0}%</span>
+                          </div>
+                        </td>
+                        
+                        <td className="p-3">
+                          <div className={`px-3 py-1 rounded-full inline-block ${
+                            coin.signal?.riskLevel === 'LOW' ? 'bg-green-900/30 text-green-400 border border-green-800' :
+                            coin.signal?.riskLevel === 'MEDIUM' ? 'bg-yellow-900/30 text-yellow-400 border border-yellow-800' :
+                            'bg-red-900/30 text-red-400 border border-red-800'
+                          }`}>
+                            {coin.signal?.riskLevel || 'MEDIUM'}
+                          </div>
+                        </td>
+                        
+                        <td className="p-3">
+                          <div className="flex gap-2">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setWatchlist([...watchlist, coin]);
+                              }}
+                              className="p-2 hover:bg-slate-800 rounded-lg"
+                            >
+                              <Star className={`w-4 h-4 ${
+                                watchlist.find(w => w.id === coin.id) ? 'text-yellow-400 fill-yellow-400' : 'text-slate-400'
+                              }`} />
+                            </button>
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedCoin(coin);
+                              }}
+                              className="px-3 py-1 bg-blue-600 hover:bg-blue-700 rounded-lg text-sm"
+                            >
+                              Analyze
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Column - Details & Charts */}
+          <div className="space-y-6">
+            
+            {/* Selected Coin Details */}
+            {selectedCoin ? (
+              <div className="bg-slate-900/50 backdrop-blur rounded-xl border border-slate-800 p-6">
+                <div className="flex items-center justify-between mb-6">
+                  <div className="flex items-center gap-3">
+                    <img src={selectedCoin.image} alt={selectedCoin.symbol} className="w-12 h-12 rounded-full" />
+                    <div>
+                      <h3 className="text-xl font-bold">{selectedCoin.symbol}</h3>
+                      <p className="text-slate-400">{selectedCoin.name}</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setSelectedCoin(null)}
+                    className="p-2 hover:bg-slate-800 rounded-lg"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {/* Signal Details */}
+                <div className={`mb-6 p-4 rounded-xl bg-gradient-to-r ${
+                  getSignalColor(selectedCoin.signal?.action || 'HOLD')
+                }/20 border ${
+                  selectedCoin.signal?.action.includes('BUY') ? 'border-green-800' :
+                  selectedCoin.signal?.action.includes('SELL') ? 'border-red-800' :
+                  'border-slate-800'
+                }`}>
+                  <div className="flex items-center justify-between mb-4">
+                    <div className="flex items-center gap-3">
+                      {getSignalIcon(selectedCoin.signal?.action || 'HOLD')}
+                      <div>
+                        <div className="text-2xl font-bold">
+                          {selectedCoin.signal?.action?.replace('_', ' ') || 'HOLD'}
+                        </div>
+                        <div className="text-sm opacity-80">
+                          Signal Strength: {selectedCoin.signal?.signalStrength || 'MODERATE'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-3xl font-bold">{selectedCoin.signal?.confidence || 0}%</div>
+                      <div className="text-sm opacity-80">Confidence</div>
+                    </div>
+                  </div>
+                  
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <div className="text-sm text-slate-400">Entry Price</div>
+                      <div className="font-semibold">{formatNumber(selectedCoin.signal?.entryPrice || 0)}</div>
+                    </div>
+                    <div>
+                      <div className="text-sm text-slate-400">Stop Loss</div>
+                      <div className="font-semibold text-red-400">{formatNumber(selectedCoin.signal?.stopLoss || 0)}</div>
+                    </div>
+                    <div>
+                      <div className="text-sm text-slate-400">Take Profit</div>
+                      <div className="font-semibold text-green-400">{formatNumber(selectedCoin.signal?.takeProfit || 0)}</div>
+                    </div>
+                    <div>
+                      <div className="text-sm text-slate-400">Timeframe</div>
+                      <div className="font-semibold">{selectedCoin.signal?.timeframe || '1-2 weeks'}</div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Technical Indicators */}
+                {selectedCoin.technical_indicators && (
+                  <div className="space-y-4">
+                    <h4 className="font-bold text-lg">Technical Indicators</h4>
+                    
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="bg-slate-800/50 rounded-lg p-3">
+                        <div className="text-sm text-slate-400">RSI</div>
+                        <div className={`text-xl font-bold ${
+                          selectedCoin.technical_indicators.rsi < 30 ? 'text-green-400' :
+                          selectedCoin.technical_indicators.rsi > 70 ? 'text-red-400' :
+                          'text-blue-400'
+                        }`}>
+                          {selectedCoin.technical_indicators.rsi.toFixed(2)}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {selectedCoin.technical_indicators.rsi < 30 ? 'Oversold' :
+                           selectedCoin.technical_indicators.rsi > 70 ? 'Overbought' :
+                           'Neutral'}
+                        </div>
+                      </div>
+                      
+                      <div className="bg-slate-800/50 rounded-lg p-3">
+                        <div className="text-sm text-slate-400">MACD Histogram</div>
+                        <div className={`text-xl font-bold ${
+                          selectedCoin.technical_indicators.macd.histogram > 0 ? 'text-green-400' : 'text-red-400'
+                        }`}>
+                          {selectedCoin.technical_indicators.macd.histogram.toFixed(4)}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {selectedCoin.technical_indicators.macd.histogram > 0 ? 'Bullish' : 'Bearish'}
+                        </div>
+                      </div>
+                      
+                      <div className="bg-slate-800/50 rounded-lg p-3">
+                        <div className="text-sm text-slate-400">Volatility</div>
+                        <div className="text-xl font-bold">
+                          {selectedCoin.volatility?.annualized.toFixed(2)}%
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {selectedCoin.volatility?.riskLevel}
+                        </div>
+                      </div>
+                      
+                      <div className="bg-slate-800/50 rounded-lg p-3">
+                        <div className="text-sm text-slate-400">Volume Trend</div>
+                        <div className="text-xl font-bold">
+                          {selectedCoin.volume_trend?.ratio.toFixed(2)}%
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {selectedCoin.volume_trend?.trend}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="bg-slate-900/50 backdrop-blur rounded-xl border border-slate-800 p-6">
+                <h3 className="text-xl font-bold mb-4">No Coin Selected</h3>
+                <p className="text-slate-400 mb-6">Click on any coin in the table to view detailed analysis and trading signals.</p>
+                <div className="text-center py-8">
+                  <LineChartIcon className="w-16 h-16 text-slate-700 mx-auto mb-4" />
+                  <p className="text-slate-500">Select a coin to see technical analysis</p>
+                </div>
+              </div>
+            )}
+
+            {/* Top Signals */}
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl border border-slate-800 p-6">
+              <h3 className="text-xl font-bold mb-4 flex items-center gap-2">
+                <Trophy className="text-yellow-400" />
+                Top Signals
+              </h3>
+              
+              <div className="space-y-3">
+                {signals
+                  .filter(s => s.signal?.action !== 'HOLD')
+                  .slice(0, 5)
+                  .map((signal, index) => (
+                    <div 
+                      key={signal.id}
+                      className="flex items-center justify-between p-3 hover:bg-slate-800/30 rounded-lg cursor-pointer"
+                      onClick={() => setSelectedCoin(signal)}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
+                          signal.signal.action.includes('BUY') ? 'bg-green-900/30' : 'bg-red-900/30'
+                        }`}>
+                          {index + 1}
+                        </div>
+                        <div>
+                          <div className="font-semibold">{signal.symbol}</div>
+                          <div className="text-sm text-slate-400">{signal.signal.action.replace('_', ' ')}</div>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-bold">{signal.signal.confidence}%</div>
+                        <div className={`text-xs ${
+                          signal.price_change_percentage_24h >= 0 ? 'text-green-400' : 'text-red-400'
+                        }`}>
+                          {signal.price_change_percentage_24h >= 0 ? '+' : ''}
+                          {signal.price_change_percentage_24h.toFixed(2)}%
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            {/* Market Sentiment */}
+            <div className="bg-slate-900/50 backdrop-blur rounded-xl border border-slate-800 p-6">
+              <h3 className="text-xl font-bold mb-4">Market Sentiment</h3>
+              
+              <div className="space-y-4">
+                <div>
+                  <div className="flex justify-between text-sm mb-1">
+                    <span>Bullish</span>
+                    <span>{(signals.filter(s => s.signal?.action.includes('BUY')).length / signals.length * 100).toFixed(1)}%</span>
+                  </div>
+                  <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div 
+                      className="h-full bg-gradient-to-r from-green-500 to-emerald-500"
+                      style={{ 
+                        width: `${(signals.filter(s => s.signal?.action.includes('BUY')).length / signals.length * 100)}%` 
+                      }}
+                    />
+                  </div>
+                </div>
+                
+                <div>
+                  <div className="flex justify-between text-sm mb-1">
+                    <span>Bearish</span>
+                    <span>{(signals.filter(s => s.signal?.action.includes('SELL')).length / signals.length * 100).toFixed(1)}%</span>
+                  </div>
+                  <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div 
+                      className="h-full bg-gradient-to-r from-red-500 to-rose-500"
+                      style={{ 
+                        width: `${(signals.filter(s => s.signal?.action.includes('SELL')).length / signals.length * 100)}%` 
+                      }}
+                    />
+                  </div>
+                </div>
+                
+                <div>
+                  <div className="flex justify-between text-sm mb-1">
+                    <span>Neutral</span>
+                    <span>{(signals.filter(s => s.signal?.action === 'HOLD').length / signals.length * 100).toFixed(1)}%</span>
+                  </div>
+                  <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div 
+                      className="h-full bg-gradient-to-r from-slate-500 to-gray-500"
+                      style={{ 
+                        width: `${(signals.filter(s => s.signal?.action === 'HOLD').length / signals.length * 100)}%` 
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Risk Warning */}
+        <div className="mt-8 p-4 bg-gradient-to-r from-orange-900/20 to-red-900/20 border border-orange-800/50 rounded-xl">
+          <div className="flex items-center gap-3">
+            <AlertTriangle className="text-orange-400" />
+            <div className="flex-1">
+              <h4 className="font-bold">Risk Warning</h4>
+              <p className="text-sm text-slate-300">
+                Cryptocurrency trading involves substantial risk. These signals are for informational purposes only and should not be considered financial advice. Always do your own research and consider consulting with a qualified financial advisor.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default UltimateCryptoAnalyzer;
